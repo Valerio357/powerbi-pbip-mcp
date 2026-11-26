@@ -1,0 +1,41 @@
+{
+  "name": "powerbi-pbip-mcp",
+  "version": "0.1.0",
+  "description": "Cross-platform (macOS/Windows/Linux) MCP Server to create and edit Power BI Projects (.pbip) — Power Query (M), Semantic Model (TMDL), DAX Measures, and Visual Builder (PBIR).",
+  "type": "module",
+  "bin": {
+    "powerbi-pbip-mcp": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/index.js",
+    "test": "npm run build && tsx --test test/*.test.ts",
+    "inspector": "npx @modelcontextprotocol/inspector node dist/index.js"
+  },
+  "keywords": [
+    "powerbi",
+    "pbip",
+    "tmdl",
+    "pbir",
+    "dax",
+    "power-query",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Valerio357/powerbi-pbip-mcp.git"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}
