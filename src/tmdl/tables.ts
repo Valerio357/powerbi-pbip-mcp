@@ -36,7 +36,13 @@ export interface ColumnDefinition {
   summarizeBy?: TmdlSummarizeBy;
   isHidden?: boolean;
   sortByColumn?: string;
+  dataCategory?: string;
+  displayFolder?: string;
   description?: string;
+  extendedPropertyJson?: {
+    name: string;
+    value: Record<string, unknown>;
+  };
 }
 
 export interface PartitionDefinition {
@@ -44,6 +50,7 @@ export interface PartitionDefinition {
   type: "m" | "calculated";
   mode?: "import" | "directQuery" | "dual";
   source: string;
+  queryGroup?: string;
 }
 
 export interface TableUpsertInput {
@@ -51,6 +58,7 @@ export interface TableUpsertInput {
   columns?: ColumnDefinition[];
   partition?: PartitionDefinition;
   isHidden?: boolean;
+  dataCategory?: string;
   description?: string;
 }
 
@@ -59,6 +67,7 @@ export type MemberKind =
   | "measure"
   | "partition"
   | "hierarchy"
+  | "calculationGroup"
   | "annotation"
   | "other";
 
@@ -85,7 +94,6 @@ function extractMemberName(kind: MemberKind, rest: string): string {
     return eqIdx >= 0 ? trimmed.slice(0, eqIdx).trim() : trimmed;
   }
 
-  // Handle quoted identifier at the start (e.g. 'Total Sales' = SUM(...))
   if (trimmed.startsWith("'")) {
     let i = 1;
     while (i < trimmed.length) {
@@ -100,14 +108,13 @@ function extractMemberName(kind: MemberKind, rest: string): string {
     }
   }
 
-  // Unquoted identifier ends at whitespace or '='
   const match = trimmed.match(/^([^\s=]+)/);
   return match ? match[1] : trimmed;
 }
 
 /**
  * Parses a table .tmdl file into header lines and structured top-level member blocks
- * (columns, measures, partitions, hierarchies, annotations) preserving untouched lines.
+ * (columns, measures, partitions, hierarchies, calculationGroup, annotations).
  */
 export function parseTableTmdl(content: string): ParsedTableTmdl {
   const rawLines = content.split(/\r?\n/);
@@ -120,7 +127,6 @@ export function parseTableTmdl(content: string): ParsedTableTmdl {
 
   const flushCurrent = () => {
     if (current) {
-      // Trim trailing blank lines inside block
       while (
         current.lines.length > 0 &&
         current.lines[current.lines.length - 1].trim() === ""
@@ -140,13 +146,25 @@ export function parseTableTmdl(content: string): ParsedTableTmdl {
       }
     }
 
-    // Doc comment at level 1 (\t/// ...)
     if (/^\t\/\/\//.test(line)) {
       if (current) {
         flushCurrent();
       }
       pendingDocComments.push(line);
       inMembers = true;
+      continue;
+    }
+
+    if (/^\tcalculationGroup\s*$/.test(line)) {
+      flushCurrent();
+      inMembers = true;
+      current = {
+        kind: "calculationGroup",
+        name: "calculationGroup",
+        docComments: pendingDocComments,
+        lines: [line],
+      };
+      pendingDocComments = [];
       continue;
     }
 
@@ -206,9 +224,7 @@ export function formatMultilineTmdlExpression(
 
 export function renderColumnBlock(col: ColumnDefinition): ParsedMemberBlock {
   const docComments = col.description
-    ? col.description
-        .split(/\r?\n/)
-        .map((l) => `\t/// ${l}`)
+    ? col.description.split(/\r?\n/).map((l) => `\t/// ${l}`)
     : [];
 
   const lines: string[] = [];
@@ -231,13 +247,28 @@ export function renderColumnBlock(col: ColumnDefinition): ParsedMemberBlock {
   if (col.formatString) {
     lines.push(`\t\tformatString: ${col.formatString}`);
   }
+  if (col.displayFolder) {
+    lines.push(`\t\tdisplayFolder: ${col.displayFolder}`);
+  }
+  if (col.dataCategory) {
+    lines.push(`\t\tdataCategory: ${col.dataCategory}`);
+  }
   lines.push(`\t\tlineageTag: ${newGuid()}`);
   lines.push(`\t\tsummarizeBy: ${col.summarizeBy ?? "none"}`);
   if (!col.expression) {
-    lines.push(`\t\tsourceColumn: ${col.sourceColumn ?? col.name}`);
+    lines.push(`\t\tsourceColumn: ${quoteTmdlIdent(col.sourceColumn ?? col.name)}`);
   }
   if (col.sortByColumn) {
     lines.push(`\t\tsortByColumn: ${quoteTmdlIdent(col.sortByColumn)}`);
+  }
+  if (col.extendedPropertyJson) {
+    lines.push(
+      `\t\textendedProperty ${quoteTmdlIdent(col.extendedPropertyJson.name)} =`,
+      ...formatMultilineTmdlExpression(
+        JSON.stringify(col.extendedPropertyJson.value, null, 2),
+        3
+      )
+    );
   }
 
   return { kind: "column", name: col.name, docComments, lines };
@@ -251,9 +282,12 @@ export function renderPartitionBlock(
   const lines: string[] = [
     `\tpartition ${quoteTmdlIdent(partName)} = ${partition.type}`,
     `\t\tmode: ${partition.mode ?? "import"}`,
-    "\t\tsource =",
-    ...formatMultilineTmdlExpression(partition.source, 4),
   ];
+  if (partition.queryGroup) {
+    lines.push(`\t\tqueryGroup: ${quoteTmdlIdent(partition.queryGroup)}`);
+  }
+  lines.push("\t\tsource =");
+  lines.push(...formatMultilineTmdlExpression(partition.source, 4));
 
   return { kind: "partition", name: partName, docComments: [], lines };
 }
@@ -325,6 +359,9 @@ export async function upsertTable(
     if (input.isHidden) {
       headerLines.push("\tisHidden");
     }
+    if (input.dataCategory) {
+      headerLines.push(`\tdataCategory: ${input.dataCategory}`);
+    }
     headerLines.push(`\tlineageTag: ${newGuid()}`);
     parsed = {
       tableName: input.name,
@@ -342,7 +379,6 @@ export async function upsertTable(
       if (idx >= 0) {
         parsed.members[idx] = rendered;
       } else {
-        // Insert columns before partitions
         const partIdx = parsed.members.findIndex((m) => m.kind === "partition");
         if (partIdx >= 0) {
           parsed.members.splice(partIdx, 0, rendered);
@@ -393,6 +429,8 @@ export interface TableSummary {
   filePath: string;
   columns: string[];
   measures: string[];
+  hierarchies: string[];
+  isCalculationGroup: boolean;
   partitions: Array<{ name: string; type: string; source: string }>;
 }
 
@@ -404,7 +442,9 @@ export async function listTables(
     return [];
   }
 
-  const files = (await fs.readdir(tablesDir)).filter((f) => f.endsWith(".tmdl")).sort();
+  const files = (await fs.readdir(tablesDir))
+    .filter((f) => f.endsWith(".tmdl"))
+    .sort();
   const summaries: TableSummary[] = [];
 
   for (const file of files) {
@@ -419,6 +459,14 @@ export async function listTables(
     const measures = parsed.members
       .filter((m) => m.kind === "measure")
       .map((m) => m.name);
+
+    const hierarchies = parsed.members
+      .filter((m) => m.kind === "hierarchy")
+      .map((m) => m.name);
+
+    const isCalculationGroup = parsed.members.some(
+      (m) => m.kind === "calculationGroup"
+    );
 
     const partitions = parsed.members
       .filter((m) => m.kind === "partition")
@@ -446,6 +494,8 @@ export async function listTables(
       filePath,
       columns,
       measures,
+      hierarchies,
+      isCalculationGroup,
       partitions,
     });
   }

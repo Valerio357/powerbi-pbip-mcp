@@ -9,12 +9,14 @@ export interface ExpressionInput {
   mExpression: string;
   isParameter?: boolean;
   parameterType?: "Text" | "Number" | "Date" | "DateTime" | "Logical" | "Any";
+  queryGroup?: string;
   description?: string;
 }
 
 export interface ExpressionRecord {
   name: string;
   expression: string;
+  queryGroup?: string;
   lineageTag?: string;
   rawBlock: string;
 }
@@ -44,10 +46,13 @@ function parseExpressions(content: string): ExpressionRecord[] {
     const inlineExpr = eqIdx >= 0 ? first.slice(eqIdx + 1).trim() : "";
     const exprLines: string[] = inlineExpr ? [inlineExpr] : [];
     let lineageTag: string | undefined;
+    let queryGroup: string | undefined;
 
     for (const l of currentLines) {
       if (/^\tlineageTag:\s*/.test(l)) {
         lineageTag = l.replace(/^\tlineageTag:\s*/, "").trim();
+      } else if (/^\tqueryGroup:\s*/.test(l)) {
+        queryGroup = unquoteTmdlIdent(l.replace(/^\tqueryGroup:\s*/, ""));
       } else if (/^\t\t/.test(l)) {
         exprLines.push(l.replace(/^\t\t/, ""));
       }
@@ -56,6 +61,7 @@ function parseExpressions(content: string): ExpressionRecord[] {
     records.push({
       name: currentName,
       expression: exprLines.join("\n").trim(),
+      queryGroup,
       lineageTag,
       rawBlock: currentLines.join("\n"),
     });
@@ -109,6 +115,9 @@ function renderExpressionBlock(
     lines.push(`expression ${quoteTmdlIdent(input.name)} = ${expr}`);
   }
   lines.push(`\tlineageTag: ${existingLineageTag ?? newGuid()}`);
+  if (input.queryGroup) {
+    lines.push(`\tqueryGroup: ${quoteTmdlIdent(input.queryGroup)}`);
+  }
   lines.push("\tannotation PBI_NavigationStepName = Navigation");
   lines.push("\tannotation PBI_ResultType = Text");
 

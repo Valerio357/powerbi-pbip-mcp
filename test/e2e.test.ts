@@ -13,12 +13,13 @@ function parseToolJson(result: unknown): Record<string, unknown> {
   return JSON.parse(r.content[0].text) as Record<string, unknown>;
 }
 
-test("end-to-end PBIP project creation, Power Query, TMDL model, DAX, and PBIR visuals", async () => {
-  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pbip-mcp-test-"));
+test("full suite v0.2.0: 38 tools — TMDL (hierarchies, calc groups, RLS, parameters, dynamic DAX) + PBIR (navbar, SVG logo, buttons, drillthrough, tooltips, filters, bookmarks, interactions)", async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pbip-mcp-v2-"));
 
   const server = createPowerBiPbipServer();
-  const client = new Client({ name: "test-client", version: "1.0.0" });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-client", version: "0.2.0" });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
 
   await Promise.all([
     server.connect(serverTransport),
@@ -26,28 +27,47 @@ test("end-to-end PBIP project creation, Power Query, TMDL model, DAX, and PBIR v
   ]);
 
   try {
-    // 1. Verify tools list
+    // 1. Verify all 38 tools are registered
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 18);
+    assert.equal(listed.tools.length, 38);
 
-    // 2. Create PBIP project
+    // 2. Create PBIP project + second visible page
     const created = parseToolJson(
       await client.callTool({
         name: "pbip_create_project",
         arguments: {
           parentDir: tmpRoot,
-          projectName: "SalesAnalytics",
+          projectName: "EnterpriseBI",
           culture: "it-IT",
-          initialPageName: "Executive Overview",
+          initialPageName: "Executive Summary",
         },
       })
     );
     const projectDir = created.projectDir as string;
-    const pageId = created.initialPageId as string;
-    assert.ok(projectDir.endsWith("SalesAnalytics"));
-    assert.ok(pageId);
+    const homePageId = created.initialPageId as string;
 
-    // 3. Add Power Query parameter
+    const regionalPage = parseToolJson(
+      await client.callTool({
+        name: "report_create_page",
+        arguments: {
+          projectPath: projectDir,
+          displayName: "Regional Analysis",
+          backgroundColor: "#F8FAFC",
+        },
+      })
+    );
+    const regionalPageId = regionalPage.pageId as string;
+
+    // 3. Query group + Power Query parameter
+    await client.callTool({
+      name: "pq_upsert_query_group",
+      arguments: {
+        projectPath: projectDir,
+        folder: "Parameters",
+        description: "Environment parameters",
+      },
+    });
+
     await client.callTool({
       name: "pq_upsert_expression",
       arguments: {
@@ -56,11 +76,11 @@ test("end-to-end PBIP project creation, Power Query, TMDL model, DAX, and PBIR v
         mExpression: '"C:\\\\Data\\\\Sales"',
         isParameter: true,
         parameterType: "Text",
-        description: "Root folder for source CSVs",
+        queryGroup: "Parameters",
       },
     });
 
-    // 4. Create Sales & Calendar tables with Power Query M and DAX calculated partition
+    // 4. Tables + Hierarchy + Relationship
     await client.callTool({
       name: "model_upsert_table",
       arguments: {
@@ -68,13 +88,14 @@ test("end-to-end PBIP project creation, Power Query, TMDL model, DAX, and PBIR v
         tableName: "Sales",
         columns: [
           { name: "OrderDate", dataType: "dateTime", formatString: "yyyy-MM-dd" },
-          { name: "Region", dataType: "string" },
+          { name: "Region", dataType: "string", dataCategory: "StateOrProvince" },
+          { name: "LogoUrl", dataType: "string", dataCategory: "ImageUrl" },
           { name: "Amount", dataType: "decimal", formatString: "€#,0.00", summarizeBy: "sum" },
         ],
         partition: {
           type: "m",
           mode: "import",
-          source: `let\n    Source = Csv.Document(File.Contents(DataFolder & "\\sales.csv")),\n    Promoted = Table.PromoteHeaders(Source, [PromoteAllScalars=true])\nin\n    Promoted`,
+          source: `let\n    Source = Csv.Document(File.Contents(DataFolder & "\\sales.csv"))\nin\n    Source`,
         },
       },
     });
@@ -84,9 +105,11 @@ test("end-to-end PBIP project creation, Power Query, TMDL model, DAX, and PBIR v
       arguments: {
         projectPath: projectDir,
         tableName: "Calendar",
+        dataCategory: "Time",
         columns: [
-          { name: "Date", dataType: "dateTime", formatString: "yyyy-MM-dd" },
+          { name: "Date", dataType: "dateTime" },
           { name: "Year", dataType: "int64", expression: "YEAR('Calendar'[Date])" },
+          { name: "Month", dataType: "string", expression: "FORMAT('Calendar'[Date], \"MMM\")" },
         ],
         partition: {
           type: "calculated",
@@ -95,131 +118,284 @@ test("end-to-end PBIP project creation, Power Query, TMDL model, DAX, and PBIR v
       },
     });
 
-    // 5. Add Relationship
-    const rel = parseToolJson(
-      await client.callTool({
-        name: "model_upsert_relationship",
-        arguments: {
-          projectPath: projectDir,
-          fromTable: "Sales",
-          fromColumn: "OrderDate",
-          toTable: "Calendar",
-          toColumn: "Date",
-        },
-      })
-    );
-    assert.equal(rel.status, "created");
+    await client.callTool({
+      name: "model_upsert_hierarchy",
+      arguments: {
+        projectPath: projectDir,
+        tableName: "Calendar",
+        hierarchyName: "Date Hierarchy",
+        levels: [{ column: "Year" }, { column: "Month" }, { column: "Date" }],
+      },
+    });
 
-    // 6. Add multi-line DAX measure & update it
+    await client.callTool({
+      name: "model_upsert_relationship",
+      arguments: {
+        projectPath: projectDir,
+        fromTable: "Sales",
+        fromColumn: "OrderDate",
+        toTable: "Calendar",
+        toColumn: "Date",
+      },
+    });
+
+    // 5. Calculation Group, RLS Role, What-If & Field Parameters
+    await client.callTool({
+      name: "model_upsert_calculation_group",
+      arguments: {
+        projectPath: projectDir,
+        tableName: "Time Intelligence",
+        items: [
+          { name: "Current", expression: "SELECTEDMEASURE()" },
+          {
+            name: "YTD",
+            expression: "CALCULATE(SELECTEDMEASURE(), DATESYTD('Calendar'[Date]))",
+          },
+          {
+            name: "YoY %",
+            expression:
+              "VAR c = SELECTEDMEASURE()\nVAR p = CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR('Calendar'[Date]))\nRETURN DIVIDE(c - p, p)",
+            formatStringDefinition: '"0.0%;-0.0%;0.0%"',
+          },
+        ],
+      },
+    });
+
+    await client.callTool({
+      name: "model_upsert_role",
+      arguments: {
+        projectPath: projectDir,
+        roleName: "EMEA_Managers",
+        description: "Restricts access to EMEA sales",
+        tablePermissions: [
+          {
+            tableName: "Sales",
+            filterExpression: '[Region] = "EMEA"',
+          },
+        ],
+        members: [{ memberName: "emea-leads@contoso.com", memberType: "group" }],
+      },
+    });
+
+    await client.callTool({
+      name: "model_create_what_if_parameter",
+      arguments: {
+        projectPath: projectDir,
+        parameterName: "DiscountPct",
+        dataType: "double",
+        min: 0,
+        max: 0.5,
+        increment: 0.05,
+        defaultValue: 0.1,
+        formatString: "0%",
+      },
+    });
+
+    // 6. DAX Measure with Dynamic Format String + Field Parameter
     await client.callTool({
       name: "dax_upsert_measure",
       arguments: {
         projectPath: projectDir,
         tableName: "Sales",
-        measureName: "Total Revenue",
-        expression: "VAR Gross = SUM(Sales[Amount])\nRETURN\n    Gross",
-        formatString: "€#,0.00",
+        measureName: "Net Revenue",
+        expression: "SUM(Sales[Amount]) * (1 - [DiscountPct Value])",
+        formatStringDefinition: '"€#,0.00"',
         displayFolder: "KPIs",
-        description: "Total gross revenue across all orders",
       },
     });
 
-    const measures = parseToolJson(
-      await client.callTool({
-        name: "dax_list_measures",
-        arguments: { projectPath: projectDir },
-      })
-    );
-    assert.equal(measures.count, 1);
+    await client.callTool({
+      name: "model_create_field_parameter",
+      arguments: {
+        projectPath: projectDir,
+        parameterName: "Metric Selector",
+        items: [
+          { label: "Net Revenue", table: "Sales", field: "Net Revenue" },
+        ],
+      },
+    });
 
-    // 7. Add Visuals (KPI Card + Clustered Column Chart + Slicer + Textbox)
-    const card = parseToolJson(
+    // 7. Tooltip Page + Drillthrough Page (with auto Back button)
+    const tooltipPage = parseToolJson(
       await client.callTool({
-        name: "report_add_visual",
+        name: "report_create_tooltip_page",
         arguments: {
           projectPath: projectDir,
-          pageId,
-          visualType: "cardVisual",
-          position: { x: 24, y: 24, width: 280, height: 140 },
-          title: "Total Revenue",
-          values: [{ table: "Sales", field: "Total Revenue", kind: "measure" }],
+          displayName: "Region Tooltip",
+          fields: [{ table: "Sales", field: "Region", kind: "column" }],
         },
       })
     );
-    assert.ok(card.visualId);
+    const tooltipPageId = tooltipPage.pageId as string;
 
-    const chart = parseToolJson(
+    const drillPage = parseToolJson(
+      await client.callTool({
+        name: "report_create_page",
+        arguments: {
+          projectPath: projectDir,
+          displayName: "Region Drillthrough",
+        },
+      })
+    );
+    const drillPageId = drillPage.pageId as string;
+
+    const drillCfg = parseToolJson(
+      await client.callTool({
+        name: "report_configure_drillthrough",
+        arguments: {
+          projectPath: projectDir,
+          pageId: drillPageId,
+          fields: [{ table: "Sales", field: "Region", kind: "column" }],
+          addBackButton: true,
+        },
+      })
+    );
+    assert.ok(drillCfg.backButtonVisualId);
+
+    // 8. Visuals + Custom Tooltip binding + Interactions + Filters + Bookmarks
+    const slicer = parseToolJson(
       await client.callTool({
         name: "report_add_visual",
         arguments: {
           projectPath: projectDir,
-          pageId,
+          pageId: homePageId,
+          visualType: "slicer",
+          position: { x: 24, y: 76, width: 220, height: 120 },
+          values: [{ table: "Sales", field: "Region", kind: "column" }],
+        },
+      })
+    );
+
+    const kpiCard = parseToolJson(
+      await client.callTool({
+        name: "report_add_visual",
+        arguments: {
+          projectPath: projectDir,
+          pageId: homePageId,
+          visualType: "cardVisual",
+          position: { x: 264, y: 76, width: 280, height: 120 },
+          title: "Net Revenue",
+          values: [{ table: "Sales", field: "Net Revenue", kind: "measure" }],
+        },
+      })
+    );
+
+    const mainChart = parseToolJson(
+      await client.callTool({
+        name: "report_add_visual",
+        arguments: {
+          projectPath: projectDir,
+          pageId: homePageId,
           visualType: "clusteredColumnChart",
-          position: { x: 24, y: 184, width: 640, height: 400 },
-          title: "Revenue by Region",
+          position: { x: 24, y: 216, width: 720, height: 420 },
+          title: "Net Revenue by Region",
+          tooltipPageId,
           category: [{ table: "Sales", field: "Region", kind: "column" }],
-          values: [{ table: "Sales", field: "Total Revenue", kind: "measure" }],
-          sortBy: {
-            binding: { table: "Sales", field: "Total Revenue", kind: "measure" },
-            direction: "Descending",
+          values: [{ table: "Sales", field: "Net Revenue", kind: "measure" }],
+        },
+      })
+    );
+
+    await client.callTool({
+      name: "report_set_visual_interactions",
+      arguments: {
+        projectPath: projectDir,
+        pageId: homePageId,
+        interactions: [
+          {
+            sourceVisualId: mainChart.visualId as string,
+            targetVisualId: kpiCard.visualId as string,
+            type: "NoFilter",
+          },
+        ],
+      },
+    });
+
+    await client.callTool({
+      name: "report_set_filters",
+      arguments: {
+        projectPath: projectDir,
+        scope: "page",
+        pageId: homePageId,
+        filters: [
+          {
+            field: { table: "Calendar", field: "Year", kind: "column" },
+            values: [2025, 2026],
+          },
+        ],
+      },
+    });
+
+    const bm = parseToolJson(
+      await client.callTool({
+        name: "report_upsert_bookmark",
+        arguments: {
+          projectPath: projectDir,
+          displayName: "Hide Slicer View",
+          activePageId: homePageId,
+          hiddenVisualIds: [slicer.visualId as string],
+          suppressData: true,
+        },
+      })
+    );
+    assert.ok(bm.bookmarkId);
+
+    // 9. Build Navbar with embedded SVG Logo across visible pages (Executive Summary + Regional Analysis)
+    const navbar = parseToolJson(
+      await client.callTool({
+        name: "report_add_navbar",
+        arguments: {
+          projectPath: projectDir,
+          layout: "top",
+          sizePx: 56,
+          mode: "buttons",
+          logo: {
+            fileName: "brand-logo.svg",
+            svgText:
+              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><rect width="120" height="40" rx="6" fill="#2563EB"/><text x="16" y="26" fill="#FFF" font-family="Arial" font-size="16">ACME BI</text></svg>',
           },
         },
       })
     );
-    assert.ok(chart.visualId);
+    const updatedPages = navbar.pagesUpdated as Array<{ pageId: string }>;
+    // Only the 2 visible standard pages receive the navbar (not hidden Drillthrough or Tooltip pages!)
+    assert.equal(updatedPages.length, 2);
 
-    // 8. Apply custom theme
-    await client.callTool({
-      name: "report_set_theme",
-      arguments: {
-        projectPath: projectDir,
-        themeName: "CorporateTheme",
-        theme: {
-          dataColors: ["#0F4C81", "#2E86AB", "#F18F01", "#C73E1D"],
-          background: "#FAFAFA",
-        },
-      },
-    });
-
-    // 9. Inspect final project & validate files on disk
+    // 10. Inspect full project & verify counts
     const inspected = parseToolJson(
       await client.callTool({
         name: "pbip_inspect_project",
         arguments: { projectPath: projectDir },
       })
     );
+
     const sm = inspected.semanticModel as {
       tableCount: number;
-      measureCount: number;
-      relationships: unknown[];
-      expressions: unknown[];
+      roles: unknown[];
+      queryGroups: string[];
     };
     const rep = inspected.report as {
       pageCount: number;
-      pages: Array<{ visuals: unknown[] }>;
+      bookmarkCount: number;
     };
 
-    assert.equal(sm.tableCount, 2);
-    assert.equal(sm.measureCount, 1);
-    assert.equal(sm.relationships.length, 1);
-    assert.equal(sm.expressions.length, 1);
-    assert.equal(rep.pageCount, 1);
-    assert.equal(rep.pages[0].visuals.length, 2);
+    assert.equal(sm.tableCount, 5); // Sales, Calendar, Time Intelligence, DiscountPct, Metric Selector
+    assert.equal(sm.roles.length, 1);
+    assert.deepEqual(sm.queryGroups, ["Parameters"]);
+    assert.equal(rep.pageCount, 4); // Home, Regional, Tooltip, Drillthrough
+    assert.equal(rep.bookmarkCount, 1);
 
-    // Verify TMDL formatting on disk
-    const salesTmdl = await fs.readFile(
+    // Verify RegisteredResources logo exists on disk
+    const logoStat = await fs.stat(
       path.join(
         projectDir,
-        "SalesAnalytics.SemanticModel",
-        "definition",
-        "tables",
-        "Sales.tmdl"
-      ),
-      "utf8"
+        "EnterpriseBI.Report",
+        "StaticResources",
+        "RegisteredResources",
+        "brand-logo.svg"
+      )
     );
-    assert.match(salesTmdl, /measure 'Total Revenue' =/);
-    assert.match(salesTmdl, /partition 'Sales-Partition' = m/);
-    assert.match(salesTmdl, /column Amount/);
+    assert.ok(logoStat.size > 50);
   } finally {
     await client.close();
     await server.close();

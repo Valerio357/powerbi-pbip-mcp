@@ -61,9 +61,10 @@ export async function createSemanticModelScaffold(
   });
 }
 
-export async function ensureTableRefInModel(
+async function ensureRefInModel(
   semanticModelDefDir: string,
-  tableName: string
+  refKind: "table" | "role",
+  itemName: string
 ): Promise<void> {
   const modelPath = path.join(semanticModelDefDir, "model.tmdl");
   if (!(await fileExists(modelPath))) {
@@ -72,42 +73,158 @@ export async function ensureTableRefInModel(
 
   const content = await fs.readFile(modelPath, "utf8");
   const lines = content.split(/\r?\n/);
-  const targetQuoted = quoteTmdlIdent(tableName);
+  const targetQuoted = quoteTmdlIdent(itemName);
+  const refRe = new RegExp(`^\\s*ref\\s+${refKind}\\s+(.+)$`);
 
   const alreadyReferenced = lines.some((line) => {
-    const match = line.match(/^\s*ref\s+table\s+(.+)$/);
-    return match ? unquoteTmdlIdent(match[1]) === tableName : false;
+    const match = line.match(refRe);
+    return match
+      ? unquoteTmdlIdent(match[1]).toLowerCase() === itemName.toLowerCase()
+      : false;
   });
 
   if (alreadyReferenced) {
     return;
   }
 
-  // Remove trailing empty lines, append ref table, and restore final newline
   while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
     lines.pop();
   }
   lines.push("");
-  lines.push(`ref table ${targetQuoted}`);
+  lines.push(`ref ${refKind} ${targetQuoted}`);
   lines.push("");
 
   await fs.writeFile(modelPath, lines.join("\n"), "utf8");
 }
 
-export async function removeTableRefInModel(
+async function removeRefInModel(
   semanticModelDefDir: string,
-  tableName: string
+  refKind: "table" | "role",
+  itemName: string
 ): Promise<void> {
   const modelPath = path.join(semanticModelDefDir, "model.tmdl");
   if (!(await fileExists(modelPath))) {
     return;
   }
 
+  const refRe = new RegExp(`^\\s*ref\\s+${refKind}\\s+(.+)$`);
   const content = await fs.readFile(modelPath, "utf8");
   const filtered = content.split(/\r?\n/).filter((line) => {
-    const match = line.match(/^\s*ref\s+table\s+(.+)$/);
-    return !(match && unquoteTmdlIdent(match[1]) === tableName);
+    const match = line.match(refRe);
+    return !(
+      match &&
+      unquoteTmdlIdent(match[1]).toLowerCase() === itemName.toLowerCase()
+    );
   });
 
   await fs.writeFile(modelPath, `${filtered.join("\n").trimEnd()}\n`, "utf8");
+}
+
+export async function ensureTableRefInModel(
+  semanticModelDefDir: string,
+  tableName: string
+): Promise<void> {
+  return ensureRefInModel(semanticModelDefDir, "table", tableName);
+}
+
+export async function removeTableRefInModel(
+  semanticModelDefDir: string,
+  tableName: string
+): Promise<void> {
+  return removeRefInModel(semanticModelDefDir, "table", tableName);
+}
+
+export async function ensureRoleRefInModel(
+  semanticModelDefDir: string,
+  roleName: string
+): Promise<void> {
+  return ensureRefInModel(semanticModelDefDir, "role", roleName);
+}
+
+export async function removeRoleRefInModel(
+  semanticModelDefDir: string,
+  roleName: string
+): Promise<void> {
+  return removeRefInModel(semanticModelDefDir, "role", roleName);
+}
+
+export async function ensureDiscourageImplicitMeasures(
+  semanticModelDefDir: string
+): Promise<void> {
+  const modelPath = path.join(semanticModelDefDir, "model.tmdl");
+  if (!(await fileExists(modelPath))) return;
+
+  const content = await fs.readFile(modelPath, "utf8");
+  if (/^\tdiscourageImplicitMeasures\b/m.test(content)) {
+    return;
+  }
+
+  const lines = content.split(/\r?\n/);
+  const modelIdx = lines.findIndex((l) => /^model\s+/.test(l));
+  if (modelIdx >= 0) {
+    lines.splice(modelIdx + 1, 0, "\tdiscourageImplicitMeasures");
+    await fs.writeFile(modelPath, lines.join("\n"), "utf8");
+  }
+}
+
+export interface QueryGroupInput {
+  folder: string;
+  description?: string;
+}
+
+export async function upsertQueryGroup(
+  semanticModelDefDir: string,
+  input: QueryGroupInput
+): Promise<void> {
+  const modelPath = path.join(semanticModelDefDir, "model.tmdl");
+  if (!(await fileExists(modelPath))) return;
+
+  const content = await fs.readFile(modelPath, "utf8");
+  const lines = content.split(/\r?\n/);
+  const quoted = quoteTmdlIdent(input.folder);
+
+  // Check if queryGroup already exists
+  const exists = lines.some((l) => {
+    const m = l.match(/^queryGroup\s+(.+)$/);
+    return m
+      ? unquoteTmdlIdent(m[1]).toLowerCase() === input.folder.toLowerCase()
+      : false;
+  });
+  if (exists) return;
+
+  const block: string[] = [];
+  if (input.description) {
+    for (const d of input.description.split(/\r?\n/)) {
+      block.push(`/// ${d}`);
+    }
+  }
+  block.push(`queryGroup ${quoted}`);
+  block.push("");
+
+  // Insert before first `ref ` line or at end
+  const firstRefIdx = lines.findIndex((l) => /^ref\s+/.test(l));
+  if (firstRefIdx >= 0) {
+    lines.splice(firstRefIdx, 0, ...block);
+  } else {
+    lines.push("", ...block);
+  }
+
+  await fs.writeFile(modelPath, `${lines.join("\n").trimEnd()}\n`, "utf8");
+}
+
+export async function listQueryGroups(
+  semanticModelDefDir: string
+): Promise<string[]> {
+  const modelPath = path.join(semanticModelDefDir, "model.tmdl");
+  if (!(await fileExists(modelPath))) return [];
+
+  const content = await fs.readFile(modelPath, "utf8");
+  const groups: string[] = [];
+  for (const line of content.split(/\r?\n/)) {
+    const m = line.match(/^queryGroup\s+(.+)$/);
+    if (m) {
+      groups.push(unquoteTmdlIdent(m[1]));
+    }
+  }
+  return groups;
 }

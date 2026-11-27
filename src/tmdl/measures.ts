@@ -14,6 +14,7 @@ export interface MeasureUpsertInput {
   measureName: string;
   expression: string;
   formatString?: string;
+  formatStringDefinition?: string;
   displayFolder?: string;
   description?: string;
   isHidden?: boolean;
@@ -24,6 +25,7 @@ export interface MeasureInfo {
   name: string;
   expression: string;
   formatString?: string;
+  formatStringDefinition?: string;
   displayFolder?: string;
   description?: string;
 }
@@ -54,9 +56,18 @@ function renderMeasureBlock(
     lines.push(`\tmeasure ${quoteTmdlIdent(input.measureName)} = ${expr}`);
   }
 
-  if (input.formatString) {
+  if (input.formatStringDefinition) {
+    const fsd = input.formatStringDefinition.replace(/\r\n/g, "\n").trim();
+    if (fsd.includes("\n")) {
+      lines.push("\t\tformatStringDefinition =");
+      lines.push(...formatMultilineTmdlExpression(fsd, 4));
+    } else {
+      lines.push(`\t\tformatStringDefinition = ${fsd}`);
+    }
+  } else if (input.formatString) {
     lines.push(`\t\tformatString: ${input.formatString}`);
   }
+
   if (input.displayFolder) {
     lines.push(`\t\tdisplayFolder: ${input.displayFolder}`);
   }
@@ -102,7 +113,6 @@ export async function upsertMeasure(
   if (idx >= 0) {
     parsed.members[idx] = block;
   } else {
-    // Place measures before columns/partitions (Power BI Desktop convention)
     const firstNonMeasureIdx = parsed.members.findIndex(
       (m) => m.kind !== "measure"
     );
@@ -159,11 +169,27 @@ function parseMeasureInfo(
   }
 
   let formatString: string | undefined;
+  let formatStringDefinition: string | undefined;
   let displayFolder: string | undefined;
+  let inFsd = false;
+  const fsdLines: string[] = [];
 
   for (let i = 1; i < block.lines.length; i++) {
     const line = block.lines[i];
-    if (/^\t\t\t/.test(line)) {
+    if (inFsd) {
+      if (/^\t{4}/.test(line)) {
+        fsdLines.push(line.replace(/^\t{4}/, ""));
+        continue;
+      } else {
+        inFsd = false;
+      }
+    }
+
+    if (/^\t\tformatStringDefinition\s*=/.test(line)) {
+      const rest = line.replace(/^\t\tformatStringDefinition\s*=\s*/, "").trim();
+      if (rest) fsdLines.push(rest);
+      inFsd = true;
+    } else if (/^\t\t\t/.test(line)) {
       exprLines.push(line.replace(/^\t\t\t/, ""));
     } else if (/^\t\tformatString:\s*/.test(line)) {
       formatString = line.replace(/^\t\tformatString:\s*/, "").trim();
@@ -172,11 +198,13 @@ function parseMeasureInfo(
     }
   }
 
+  if (fsdLines.length > 0) {
+    formatStringDefinition = fsdLines.join("\n").trim();
+  }
+
   const description =
     block.docComments.length > 0
-      ? block.docComments
-          .map((c) => c.replace(/^\t\/\/\/\s?/, ""))
-          .join("\n")
+      ? block.docComments.map((c) => c.replace(/^\t\/\/\/\s?/, "")).join("\n")
       : undefined;
 
   return {
@@ -184,6 +212,7 @@ function parseMeasureInfo(
     name: block.name,
     expression: exprLines.join("\n").trim(),
     formatString,
+    formatStringDefinition,
     displayFolder,
     description,
   };

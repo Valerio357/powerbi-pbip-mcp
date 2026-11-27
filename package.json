@@ -1,7 +1,7 @@
 {
   "name": "powerbi-pbip-mcp",
-  "version": "0.1.0",
-  "description": "Cross-platform (macOS/Windows/Linux) MCP Server to create and edit Power BI Projects (.pbip) — Power Query (M), Semantic Model (TMDL), DAX Measures, and Visual Builder (PBIR).",
+  "version": "0.2.0",
+  "description": "Full-featured cross-platform (macOS/Windows/Linux) MCP Server for Power BI Projects (.pbip): Power Query (M), Semantic Model (TMDL, Relationships, Hierarchies, Calculation Groups, RLS/OLS, Parameters), DAX, and PBIR Report Builder (28+ Visuals, Navbars, Logos/Images, Buttons, Drillthrough, Tooltips, Filters, Bookmarks, Themes).",
   "type": "module",
   "bin": {
     "powerbi-pbip-mcp": "./dist/index.js"
