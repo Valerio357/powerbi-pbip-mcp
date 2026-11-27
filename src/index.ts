@@ -66,6 +66,8 @@ import {
   upsertBookmark,
 } from "./pbir/filters_bookmarks.js";
 import { applyCustomTheme } from "./pbir/themes.js";
+import { auditReportLayout } from "./pbir/audit.js";
+import { renderReportPreview } from "./pbir/preview.js";
 
 const FieldBindingSchema = z.object({
   table: z.string().min(1).describe("Semantic model table name"),
@@ -150,7 +152,7 @@ function ok(data: unknown) {
 export function createPowerBiPbipServer(): McpServer {
   const server = new McpServer({
     name: "powerbi-pbip-mcp",
-    version: "0.2.0",
+    version: "0.3.0",
   });
 
   // ===========================================================================
@@ -1523,6 +1525,99 @@ export function createPowerBiPbipServer(): McpServer {
     }
   );
 
+  // ===========================================================================
+  // 7. VISUAL SELF-CHECK: PREVIEW RENDERER & LAYOUT AUDITOR (2 tools)
+  // ===========================================================================
+
+  server.tool(
+    "report_audit_layout",
+    "Run a deterministic geometric & semantic audit on a PBIR report (or single page): detects out-of-bounds visuals, unintended visual overlaps/collisions, low WCAG color contrast, near-miss alignments, broken navigation/tooltip targets, and missing TMDL table/column/measure references.",
+    {
+      projectPath: z
+        .string()
+        .min(1)
+        .describe("Path to the .pbip file or project root folder"),
+      pageId: z
+        .string()
+        .optional()
+        .describe("Optional pageId to audit (defaults to auditing all pages)"),
+    },
+    async ({ projectPath, pageId }) => {
+      const ctx = await resolvePbipContext(projectPath);
+      const report = await auditReportLayout(ctx, { pageId });
+      return ok(report);
+    }
+  );
+
+  server.tool(
+    "report_render_preview",
+    "Render a high-fidelity visual preview of a PBIR report page (or all pages) without Power BI Desktop: generates SVG + PNG mockups (with real theme colors, embedded logos, navbars, charts, coordinate rulers, visual bounding badges, and red dashed borders on layout errors), saves an interactive multi-page HTML viewer (.preview/index.html), and returns PNG ImageContent directly so multimodal AI models can visually inspect their layout.",
+    {
+      projectPath: z
+        .string()
+        .min(1)
+        .describe("Path to the .pbip file or project root folder"),
+      pageId: z
+        .string()
+        .optional()
+        .describe("Specific pageId to render (defaults to rendering all pages)"),
+      showRuler: z
+        .boolean()
+        .optional()
+        .describe("Draw 100px X/Y pixel rulers around the canvas (default: true)"),
+      annotateVisuals: z
+        .boolean()
+        .optional()
+        .describe("Show visual ID and (x,y w×h) coordinate badges (default: true)"),
+      highlightIssues: z
+        .boolean()
+        .optional()
+        .describe("Outline overlapping/out-of-bounds visuals in red (default: true)"),
+      returnImageContent: z
+        .boolean()
+        .optional()
+        .describe("Include PNG ImageContent blocks in MCP response for AI vision inspection (default: true)"),
+      outputDir: z
+        .string()
+        .optional()
+        .describe("Optional output directory for PNG/SVG/HTML files (default: <projectDir>/.preview)"),
+    },
+    async ({ projectPath, returnImageContent, ...opts }) => {
+      const ctx = await resolvePbipContext(projectPath);
+      const rendered = await renderReportPreview(ctx, opts);
+
+      const summary = {
+        outputDir: rendered.outputDir,
+        htmlGalleryPath: rendered.htmlGalleryPath,
+        auditSummary: rendered.auditSummary,
+        pages: rendered.renderedPages.map((p) => ({
+          pageId: p.pageId,
+          displayName: p.displayName,
+          pngPath: p.pngPath,
+          svgPath: p.svgPath,
+          dimensions: `${p.width}x${p.height}`,
+        })),
+      };
+
+      const content: Array<
+        | { type: "text"; text: string }
+        | { type: "image"; data: string; mimeType: string }
+      > = [{ type: "text", text: JSON.stringify(summary, null, 2) }];
+
+      if (returnImageContent !== false) {
+        for (const p of rendered.renderedPages) {
+          content.push({
+            type: "image",
+            data: p.pngBase64,
+            mimeType: "image/png",
+          });
+        }
+      }
+
+      return { content };
+    }
+  );
+
   return server;
 }
 
@@ -1530,7 +1625,7 @@ async function main() {
   const server = createPowerBiPbipServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error("powerbi-pbip-mcp v0.2.0 running on stdio");
+  console.error("powerbi-pbip-mcp v0.3.0 running on stdio");
 }
 
 const isDirectRun =

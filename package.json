@@ -1,6 +1,6 @@
 {
   "name": "powerbi-pbip-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Full-featured cross-platform (macOS/Windows/Linux) MCP Server for Power BI Projects (.pbip): Power Query (M), Semantic Model (TMDL, Relationships, Hierarchies, Calculation Groups, RLS/OLS, Parameters), DAX, and PBIR Report Builder (28+ Visuals, Navbars, Logos/Images, Buttons, Drillthrough, Tooltips, Filters, Bookmarks, Themes).",
   "type": "module",
   "bin": {
@@ -31,6 +31,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "@resvg/resvg-js": "^2.6.2",
     "zod": "^3.24.0"
   },
   "devDependencies": {

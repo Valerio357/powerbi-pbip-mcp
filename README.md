@@ -1,9 +1,10 @@
-# powerbi-pbip-mcp (v0.2.0)
+# powerbi-pbip-mcp (v0.3.0)
 
-Server MCP (**Model Context Protocol**) cross-platform (**Windows, macOS, Linux**) in TypeScript per creare e modificare progetti **Power BI Project (`.pbip`)** completi usando gli standard testuali ufficiali Microsoft:
+Server MCP (**Model Context Protocol**) cross-platform (**Windows, macOS, Linux**) in TypeScript per creare, modificare e **ispezionare visivamente** progetti **Power BI Project (`.pbip`)** completi senza bisogno di Power BI Desktop:
 
 * **TMDL** (*Tabular Model Definition Language*) → Modello Dati, Relazioni, Gerarchie, Calculation Groups, RLS/OLS, Parametri What-If & Field Parameters, Misure DAX (anche con format string dinamiche) e **Power Query (M)**.
 * **PBIR** (*Power BI Enhanced Report Format*) → Pagine, **29 tipi di Visual**, **Navbar automatiche**, **Loghi / Immagini**, **Pulsanti interattivi**, **Forme & Gruppi**, **Drillthrough**, **Tooltip personalizzati**, **Filtri**, **Interazioni tra visual**, **Bookmark** e **Temi JSON**.
+* **Visual Self-Check & Layout Auditor (Senza Power BI Desktop!)** → Renderizza ogni pagina in **PNG/SVG/HTML** (restituendo `ImageContent` nativo via MCP così i modelli multimodali *vedono* con i propri occhi il risultato grafico!) e valida geometricamente overlap, fuori-margine, contrasto colori e riferimenti TMDL.
 
 ---
 
@@ -74,7 +75,7 @@ Se sei un AI Agent incaricato di installare o aggiornare questo MCP server sulla
 
 ---
 
-## Matrice Completa Funzionalità (38 Tool MCP)
+## Matrice Completa Funzionalità (40 Tool MCP)
 
 ### 1. Progetto `.pbip` (2 tool)
 | Tool | Descrizione |
@@ -129,6 +130,12 @@ Se sei un AI Agent incaricato di installare o aggiornare questo MCP server sulla
 | `report_upsert_bookmark` / `report_delete_bookmark` | Crea/elimina **Bookmark** PBIR (`bookmarks.json` + `<id>.bookmark.json`) per cambiare pagina o mostrare/nascondere visual (es. pannelli filtri a scomparsa o switch grafico/tabella con `suppressData: true`). |
 | `report_set_theme` | Applica temi JSON aziendali custom e li registra in `report.json`. |
 
+### 7. Visual Self-Check & Layout Auditor — Senza Power BI Desktop (2 tool)
+| Tool | Descrizione |
+| :--- | :--- |
+| `report_render_preview` | Genera un mockup ad alta fedeltà (**SVG + PNG + galleria interattiva `.preview/index.html`**) usando i veri colori del tema, i loghi reali in `RegisteredResources`, le navbar, i righelli pixel `0..1280 × 0..720`, i badge coordinate `(x,y w×h)` e bordi rossi sugli errori. **Restituisce il PNG direttamente come `ImageContent` MCP** così l'AI multimodale vede subito la pagina! |
+| `report_audit_layout` | Linter matematico e semantico: rileva visual fuori dal canvas (`OUT_OF_BOUNDS`), collisioni/sovrapposizioni involontarie (`VISUAL_OVERLAP`, es. sopra la navbar), basso contrasto testo WCAG (`LOW_COLOR_CONTRAST`), disallineamenti di pochi pixel (`NEAR_MISS_ALIGNMENT`), link rotti verso pagine/bookmark (`BROKEN_NAVIGATION_TARGET`) e riferimenti a tabelle/colonne/misure inesistenti nel modello TMDL (`BROKEN_MODEL_REF`). |
+
 ---
 
 ## Sviluppo e Test
@@ -136,6 +143,6 @@ Se sei un AI Agent incaricato di installare o aggiornare questo MCP server sulla
 ```bash
 npm install
 npm run build      # Compila TypeScript -> dist/index.js
-npm test           # Esegue la suite end-to-end sui 38 tool MCP
+npm test           # Esegue la suite end-to-end sui 40 tool MCP
 npm run inspector  # Avvia MCP Inspector interattivo
 ```

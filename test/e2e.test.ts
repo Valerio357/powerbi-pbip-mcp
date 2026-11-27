@@ -13,7 +13,7 @@ function parseToolJson(result: unknown): Record<string, unknown> {
   return JSON.parse(r.content[0].text) as Record<string, unknown>;
 }
 
-test("full suite v0.2.0: 38 tools — TMDL (hierarchies, calc groups, RLS, parameters, dynamic DAX) + PBIR (navbar, SVG logo, buttons, drillthrough, tooltips, filters, bookmarks, interactions)", async () => {
+test("full suite v0.3.0: 40 tools — TMDL + PBIR + Visual Preview Renderer (ImageContent) + Layout Auditor", async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pbip-mcp-v2-"));
 
   const server = createPowerBiPbipServer();
@@ -27,9 +27,9 @@ test("full suite v0.2.0: 38 tools — TMDL (hierarchies, calc groups, RLS, param
   ]);
 
   try {
-    // 1. Verify all 38 tools are registered
+    // 1. Verify all 40 tools are registered
     const listed = await client.listTools();
-    assert.equal(listed.tools.length, 38);
+    assert.equal(listed.tools.length, 40);
 
     // 2. Create PBIP project + second visible page
     const created = parseToolJson(
@@ -396,6 +396,64 @@ test("full suite v0.2.0: 38 tools — TMDL (hierarchies, calc groups, RLS, param
       )
     );
     assert.ok(logoStat.size > 50);
+
+    // 11. Run Layout & Semantic Audit on clean dashboard -> must pass with 0 errors!
+    const cleanAudit = parseToolJson(
+      await client.callTool({
+        name: "report_audit_layout",
+        arguments: { projectPath: projectDir, pageId: homePageId },
+      })
+    );
+    assert.equal(cleanAudit.passed, true);
+    assert.equal(cleanAudit.errorCount, 0);
+
+    // 12. Render Visual Preview -> must return text summary + PNG ImageContent block!
+    const previewRes = (await client.callTool({
+      name: "report_render_preview",
+      arguments: { projectPath: projectDir, pageId: homePageId },
+    })) as {
+      content: Array<{
+        type: string;
+        text?: string;
+        data?: string;
+        mimeType?: string;
+      }>;
+    };
+    assert.equal(previewRes.content.length, 2);
+    assert.equal(previewRes.content[0].type, "text");
+    assert.equal(previewRes.content[1].type, "image");
+    assert.equal(previewRes.content[1].mimeType, "image/png");
+    const pngBuf = Buffer.from(previewRes.content[1].data!, "base64");
+    assert.equal(pngBuf.subarray(0, 4).toString("hex"), "89504e47"); // PNG magic header
+
+    // 13. Inject an overlapping + out-of-bounds + broken-field visual & verify auditor catches all 3!
+    const badVisual = parseToolJson(
+      await client.callTool({
+        name: "report_add_visual",
+        arguments: {
+          projectPath: projectDir,
+          pageId: homePageId,
+          visualType: "card",
+          position: { x: 1150, y: 20, width: 250, height: 100 }, // Overlaps navbar (y=20 < 56) AND exceeds x=1280!
+          values: [{ table: "Sales", field: "NonExistentMeasure", kind: "measure" }],
+        },
+      })
+    );
+    assert.ok(badVisual.visualId);
+
+    const dirtyAudit = parseToolJson(
+      await client.callTool({
+        name: "report_audit_layout",
+        arguments: { projectPath: projectDir, pageId: homePageId },
+      })
+    );
+    assert.equal(dirtyAudit.passed, false);
+    const codes = new Set(
+      (dirtyAudit.issues as Array<{ code: string }>).map((i) => i.code)
+    );
+    assert.ok(codes.has("OUT_OF_BOUNDS"), "Expected OUT_OF_BOUNDS");
+    assert.ok(codes.has("VISUAL_OVERLAP"), "Expected VISUAL_OVERLAP");
+    assert.ok(codes.has("BROKEN_MODEL_REF"), "Expected BROKEN_MODEL_REF");
   } finally {
     await client.close();
     await server.close();
